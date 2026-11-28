@@ -11,7 +11,9 @@ if [ "${1:-}" = "--dev" ]; then
     python3 -m pip install -e ".[ui,test]"
   fi
 else
-  if command -v uv >/dev/null 2>&1; then
+  if python3 -c 'import sys; raise SystemExit(sys.prefix == sys.base_prefix)'; then
+    python3 -m pip install ".[ui]"
+  elif command -v uv >/dev/null 2>&1; then
     uv tool install --force --reinstall ".[ui]"
   else
     python3 -m pip install --user ".[ui]"

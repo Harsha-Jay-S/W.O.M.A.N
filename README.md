@@ -43,12 +43,22 @@ cd W.O.M.A.N
 bash install.sh
 ```
 
-Or with `pip`:
+Python 3.11 or newer is required. If your system Python is externally managed,
+use `uv` or a virtual environment:
+
 ```bash
-pip install -e .[ui]
+python3 -m venv .venv
+source .venv/bin/activate
+bash install.sh
 ```
 
-Then run setup:
+Try an offline query without setup:
+
+```bash
+woman --dry-run "find python files"
+```
+
+Run setup to customize the interface, indexing, or AI provider:
 ```bash
 woman config
 ```

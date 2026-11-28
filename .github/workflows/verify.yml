@@ -1,0 +1,56 @@
+name: Verify package
+
+on:
+  pull_request:
+  push:
+    branches: [Queen]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ['3.11', '3.14']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test source and build distributions
+        env:
+          HOME: ${{ runner.temp }}/woman-test-home
+        run: |
+          python -m pip install build '.[test,ui]'
+          python -m pytest -q
+          python -m build
+      - name: Test wheel and source distribution away from checkout
+        run: |
+          test_root="$RUNNER_TEMP/woman-smoke"
+          mkdir -p "$test_root"
+          for kind in wheel sdist installer; do
+            (
+              python -m venv "$test_root/$kind"
+              export PATH="$test_root/$kind/bin:$PATH"
+              export HOME="$test_root/home-$kind"
+              mkdir -p "$HOME"
+              cd "$test_root"
+              case "$kind" in
+                wheel) python -m pip install "$GITHUB_WORKSPACE"/dist/*.whl ;;
+                sdist) python -m pip install "$GITHUB_WORKSPACE"/dist/*.tar.gz ;;
+                installer) bash "$GITHUB_WORKSPACE/install.sh" ;;
+              esac
+              woman --help
+              woman-revamp --help
+              woman --dry-run "find python files" </dev/null
+              woman --json "find python files" </dev/null |
+                python -c 'import json, sys; assert json.load(sys.stdin)'
+            )
+          done

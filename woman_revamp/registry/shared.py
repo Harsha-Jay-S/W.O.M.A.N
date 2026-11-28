@@ -94,9 +94,12 @@ COMMANDS: dict[str, dict] = {
             "status": "git status",
             "log": "git log --oneline --graph --decorate -n 10",
             "branch": "git branch -a",
+            "current_branch": "git branch --show-current",
             "undo_commit": "git reset --soft HEAD~1",
             "clone": "git clone {url}",
             "diff": "git diff",
+            "staged_diff": "git diff --cached",
+            "unstaged_file": "git diff -- {file}",
         },
         "intent_map": {
             "status": "status",

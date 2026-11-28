@@ -136,6 +136,7 @@ def prompt_text(message: str, default: str = "") -> str:
 
 
 def prompt_choice(message: str, choices: list[Choice], default: str = "") -> str:
+    on_cancel = next((choice.key for choice in choices if choice.key == "cancel"), choices[0].key)
     # Fallback: if questionary is unavailable, show numbered list and read raw input
     try:
         import questionary
@@ -178,7 +179,7 @@ def prompt_choice(message: str, choices: list[Choice], default: str = "") -> str
             answer = questionary.select(
                 message, choices=prompt_choices, default=default or choices[0].key
             ).ask()
-        return choices[0].key if answer is None else str(answer)
+        return on_cancel if answer is None else str(answer)
     except Exception:
         print(message)
         for i, c in enumerate(choices, 1):
@@ -212,7 +213,7 @@ def prompt_choice(message: str, choices: list[Choice], default: str = "") -> str
                 if attempt < 2:
                     print("Invalid selection, try again.")
             except (EOFError, KeyboardInterrupt):
-                return choices[0].key
+                return on_cancel
         return default if default else choices[0].key
 
 
@@ -261,7 +262,7 @@ def render_command_panel(
     """
     collisions = collisions or []
     if not _RICH_AVAILABLE:
-        lines = [f"Interpreting as: {restatement}" if restatement else "", command, f"Risk: ● {risk_level}"]
+        lines = [restatement, command, f"Risk: ● {risk_level}"]
         if overwrite and collisions:
             lines.append(f"⚠ Overwrites: {', '.join(collisions)}")
         return "\n".join(line for line in lines if line)

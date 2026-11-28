@@ -151,3 +151,15 @@ class TestModifierFlags:
         rendered_all = " ".join(r.get("rendered", "") for r in results)
         # Modifier "recursively" → -r appended to any FLAGS_AWARE_COMMANDS result
         assert "-r" in rendered_all, f"Expected -r in rendered output, got: {rendered_all}"
+
+
+def test_explicit_git_queries_choose_read_only_scopes():
+    cases = {
+        "display my staged git diff": "git diff --cached",
+        "display an unstaged git diff for work.py": "git diff -- work.py",
+        "show the current git branch": "git branch --show-current",
+        "show which Git branch I am on, with no status output": "git branch --show-current",
+    }
+    for query, expected in cases.items():
+        results = rank_candidates(query, os_info="linux", project_signals={"git": True})
+        assert results[0]["rendered"] == expected

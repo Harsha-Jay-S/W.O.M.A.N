@@ -899,6 +899,16 @@ def _choose_template(
     if not templates:
         return ""
 
+    if "staged_diff" in templates and re.search(r"\b(?:git|repository)\b", query):
+        words = set(re.findall(r"\b\w+\b", query))
+        if "unstaged" in words:
+            key = "unstaged_file" if _find_paths(query) else "diff"
+            return templates[key]
+        if "staged" in words or "index" in words:
+            return templates["staged_diff"]
+        if "branch" in words and words.intersection({"current", "on"}):
+            return templates["current_branch"]
+
     if (
         "from_ext" in slots
         and "to_ext" in slots

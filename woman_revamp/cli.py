@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from .config import CONFIG_FILE, WomanConfig, ensure_directories
+from .config import CONFIG_FILE, WomanConfig
 from .context import get_active_files, get_shell_history
 from .engine import MIN_CONFIDENCE, call_local_registry, extract_intent, extract_numbers, rank_candidates
 from .explain import explain_command
@@ -126,7 +126,7 @@ def _ask_ai_directly(
     # Basic validation: must be a plausible shell command
     if raw.lower().startswith(("i ", "sorry", "unfortunately", "as an ai")):
         return ""
-    if "\n" in raw and raw.count("\n") > 2:
+    if raw.startswith("`") or len(raw.splitlines()) != 1:
         return ""
     return raw
 
@@ -465,23 +465,29 @@ def _handle_subcommand(args: argparse.Namespace) -> int:
             print("No executed commands in history.", file=sys.stderr)
             return 1
         console = get_console()
-        from .ml.safety import calculate_danger_score as _redo_danger
-        _redo_dscore, _redo_dreasons = _redo_danger(entry.rendered)
-        console.print()
-        console.print(syntax_block(entry.rendered))
-        if _redo_dscore >= 0.4 and _redo_dreasons:
-            console.print(danger_badge(_redo_dscore, _redo_dreasons))
-        action_key = prompt_command_action(entry.rendered, _redo_dscore, _redo_dreasons)
-        if action_key in ("cancel", "abort"):
-            print("Cancelled.")
-            return 0
-        if action_key == "copy":
-            _copy_to_clipboard(entry.rendered)
-            return 0
-        if action_key == "edit":
-            entry_cmd = prompt_text("Edit command", default=entry.rendered)
-        else:
-            entry_cmd = entry.rendered
+        from .ml.safety import calculate_danger_score
+
+        entry_cmd = entry.rendered
+        while True:
+            risk, reasons = calculate_danger_score(entry_cmd)
+            console.print()
+            console.print(syntax_block(entry_cmd))
+            if risk >= 0.4 and reasons:
+                console.print(danger_badge(risk, reasons))
+            if not (sys.stdin.isatty() and sys.stdout.isatty()):
+                print("Non-interactive: command not executed.")
+                return 0
+            action = prompt_command_action(entry_cmd, risk, reasons)
+            if action in ("cancel", "abort"):
+                print("Cancelled.")
+                return 0
+            if action == "copy":
+                _copy_to_clipboard(entry_cmd)
+                return 0
+            if action == "edit":
+                entry_cmd = prompt_text("Edit command", default=entry_cmd)
+            if action == "execute":
+                break
         try:
             print()
             return subprocess.run(entry_cmd, shell=True, check=False).returncode
@@ -559,8 +565,6 @@ def resolve_action_mode(interactive: bool, yes: bool, danger_score: float) -> st
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    ensure_directories()
-
     # Subcommand mode detection
     if argv is None:
         argv = (sys.argv[1:] if hasattr(sys, "argv") else [])
@@ -601,23 +605,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    # Only show banner on interactive TTY
-    if not auto_detect_lean_mode():
+    can_prompt = sys.stdin.isatty() and sys.stdout.isatty()
+    interactive_query = can_prompt and not (args.json or args.dry_run)
+    if interactive_query and not auto_detect_lean_mode():
         try:
             show_banner()
         except Exception:
             pass
 
-    is_query = bool(args.query)
+    if args.config:
+        run_setup()
+        return 0
 
-    # Zero-config: lazy wizard — only prompt when a real query is given
     if not CONFIG_FILE.exists():
-        if is_query:
+        if args.query and interactive_query:
             run_setup()
-    elif registry_needs_refresh():
+    elif interactive_query and registry_needs_refresh():
         config = WomanConfig.load()
         if config.auto_update_registry:
-            decision = prompt_choice(
+            refresh_choice = prompt_choice(
                 "New PATH tools detected. Refresh woman fallback cache?",
                 [
                     Choice(
@@ -632,7 +638,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ],
                 default="refresh",
             )
-            if decision == "refresh":
+            if refresh_choice == "refresh":
                 provider = AIProviderSpec(
                     provider=config.ai_provider,
                     endpoint=config.ai_endpoint,
@@ -646,13 +652,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     and config.index_mode == "batch",
                     man_page_limit=config.man_page_limit,
                 )
-            elif decision == "disable":
+            elif refresh_choice == "disable":
                 config.auto_update_registry = False
                 config.save()
-
-    if args.config:
-        run_setup()
-        return 0
 
     if args.refresh_index:
         config = WomanConfig.load()
@@ -749,7 +751,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     reranker = _get_reranker()
     history = get_shell_history(5)
-    decision: dict[str, object] = {"action": "confirm"}
     if reranker.available:
         ranked = reranker.rerank(query, os_name, history, candidates)
         decision = decide_action(ranked, already_ranked=True)
@@ -783,15 +784,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         best = candidates[0] if candidates else None
         if best and float(best.get("score", 0.0)) >= MIN_CONFIDENCE:
             command = str(best.get("rendered") or best.get("command") or "").strip()
-            decision = {**decision, "score": best.get("score")}
         else:
             command = ""
 
-    # Always run danger scoring regardless of ML model availability
-    if command and not decision.get("danger_score"):
-        from .ml.safety import calculate_danger_score as _calc_danger
-        d_score, d_reasons = _calc_danger(command)
-        decision = {**decision, "danger_score": d_score, "danger_reasons": d_reasons}
+    provider = ""
+    if not command:
+        config = WomanConfig.load()
+        if config.ai_provider not in ("none", ""):
+            with spinner("Asking AI..."):
+                command = _ask_ai_directly(query, context, os_name, config)
+            if command:
+                provider = config.ai_provider
 
     if command:
         # Finalize: correct scope (per-folder archives, portability), detect
@@ -812,6 +815,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         get_console().print(render_command_panel(
             fin.restatement, command, fin.risk_level, fin.overwrite, fin.collisions,
         ))
+        if provider:
+            get_console().print(f"[dim](source: AI — {provider})[/dim]")
         # Inline verb comment only adds value for simple one-liners; for a
         # transformed/multi-line command the panel restatement already explains it.
         if inline_comment and "\n" not in command:
@@ -823,7 +828,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         # Non-interactive guard: don't auto-execute piped/scripted runs unless --yes.
-        mode = resolve_action_mode(sys.stdin.isatty(), args.yes, danger_score)
+        mode = resolve_action_mode(can_prompt, args.yes, danger_score)
         if mode == "refuse":
             Console().print(danger_badge(danger_score, danger_reasons))
             print(
@@ -841,8 +846,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         # Multi-action prompt loop
         if mode == "execute":
-            action_key = "execute"
-        elif str(decision.get("action", "confirm")) == "auto_accept" and danger_score < 0.85:
             action_key = "execute"
         else:
             action_key = prompt_command_action(command, danger_score, danger_reasons)
@@ -909,47 +912,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         except Exception:
             pass
         return completed.returncode
-
-    # Direct AI fallback when no local match is found
-    if config.ai_provider not in ("none", ""):
-        with spinner("Asking AI..."):
-            ai_command = _ask_ai_directly(query, context, os_name, config)
-        if ai_command:
-            from .finalize import finalize_command
-            intents_for_comment = list(extract_intent(query))
-            fin = finalize_command(query, ai_command, intents_for_comment, cwd=os.getcwd())
-            command = fin.command
-            ai_danger, ai_reasons = fin.risk_score, fin.risk_reasons
-            decision = {"danger_score": ai_danger, "danger_reasons": ai_reasons, "score": 0.5}
-            candidates = [{"command": command, "score": 0.5, "rendered": command,
-                           "template": "ai_direct", "intent": None, "source": "ai"}]
-            # Re-enter the command display + action loop
-            signals_for_comment = dict(extract_numbers(query))
-            inline_comment = _command_comment(intents_for_comment, signals_for_comment, command)
-            get_console().print()
-            get_console().print(render_command_panel(
-                fin.restatement, command, fin.risk_level, fin.overwrite, fin.collisions,
-            ))
-            if inline_comment and "\n" not in command:
-                get_console().print(f"[dim]{inline_comment}[/dim]")
-            get_console().print(f"[dim](source: AI — {config.ai_provider})[/dim]")
-            if not args.dry_run:
-                action_key = prompt_command_action(command, ai_danger, ai_reasons)
-                if action_key in ("cancel", "abort"):
-                    print("Cancelled.")
-                    return 0
-                if action_key == "copy":
-                    _copy_to_clipboard(command)
-                    return 0
-                if action_key == "edit":
-                    command = prompt_text("Edit command", default=command)
-                try:
-                    print()
-                    return subprocess.run(command, shell=True, check=False).returncode
-                except OSError as exc:
-                    print(render_user_error(exc), file=sys.stderr)
-                    return 1
-            return 0
 
     _show_no_match(query, candidates, context, os_name)
     return 1

@@ -135,7 +135,7 @@ def fetch_provider_text(spec: AIProviderSpec, prompt: str) -> str:
     if provider == "ollama":
         return _ollama_stream(url, body, timeout=180)
     parsed = _json_request(url, body, headers, timeout=15)
-    if not parsed:
+    if not isinstance(parsed, dict):
         return ""
     if provider == "openai":
         choices = parsed.get("choices", [])
@@ -143,14 +143,16 @@ def fetch_provider_text(spec: AIProviderSpec, prompt: str) -> str:
             message = (
                 choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
             )
-            return str(message.get("content", ""))
+            value = message.get("content") if isinstance(message, dict) else None
+            return value if isinstance(value, str) else ""
         return ""
     if provider == "anthropic":
         content = parsed.get("content", [])
         if content and isinstance(content, list):
             first = content[0]
             if isinstance(first, dict):
-                return str(first.get("text", ""))
+                value = first.get("text")
+                return value if isinstance(value, str) else ""
         return ""
     if provider == "gemini":
         candidates = parsed.get("candidates", [])
@@ -164,6 +166,7 @@ def fetch_provider_text(spec: AIProviderSpec, prompt: str) -> str:
             if parts and isinstance(parts, list):
                 first = parts[0]
                 if isinstance(first, dict):
-                    return str(first.get("text", ""))
+                    value = first.get("text")
+                return value if isinstance(value, str) else ""
         return ""
     return ""
